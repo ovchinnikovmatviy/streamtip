@@ -1,0 +1,11 @@
+node_modules/
+artifacts/
+cache/
+ignition/deployments/
+.venv/
+__pycache__/
+*.pyc
+.idea/
+.DS_Store
+.env*
+*.log

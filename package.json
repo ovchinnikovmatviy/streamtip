@@ -1,0 +1,17 @@
+{
+  "name": "streamtip",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "node": "hardhat node --hostname 127.0.0.1",
+    "deploy": "hardhat ignition deploy ignition/modules/StreamTip.ts --network localhost",
+    "build": "hardhat compile",
+    "test": "python/.venv/bin/python -m unittest discover -s tests -v"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ignition": "3.1.11",
+    "hardhat": "3.25.0",
+    "typescript": "~6.0.3"
+  }
+}

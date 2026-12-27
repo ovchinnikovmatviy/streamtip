@@ -1,0 +1,2 @@
+web3==7.16.0
+PySide6-Essentials==6.12.1
