@@ -1,50 +1,157 @@
+import re
 import sys
 from datetime import datetime
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, QThread
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QPushButton, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QPushButton, QScrollArea, QTextEdit, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from service import InputError, StreamTip, eth, parse_amount
-
-STYLE = """
-QWidget {background:#0e1020;color:#f4f4ff;font:15px "Arial"}
-QLabel {background:transparent}
-QFrame#card {background:#191d32;border:1px solid #2a3049;border-radius:20px}
-QLabel#brand {font-size:29px;font-weight:bold;color:#b8abff}
-QLabel#title {font-size:21px;font-weight:bold}
-QLabel#metric {font-size:24px;font-weight:bold;color:#7aebc7}
-QLabel#hint {color:#b0b8d2;font-size:13px}
-QLabel#online {background:#153633;color:#81edc8;border-radius:14px;padding:8px 14px}
-QLineEdit,QListWidget {background:#101426;border:1px solid #343953;border-radius:11px;padding:10px;selection-background-color:#7050ca}
-QLineEdit:focus {border:1px solid #a48aff}
-QPushButton {background:#2a304d;border:0;border-radius:10px;padding:10px 14px;color:#e3defc;font-weight:bold}
-QPushButton:hover {background:#404767}
-QPushButton#primary {background:#7753ed;color:white;padding:14px;font-size:16px}
-QPushButton#primary:hover {background:#906aff}
-QPushButton:disabled {background:#33374b;color:#aaaac0}
-QListWidget {border:0;background:#191d32;padding:0}
-QListWidget::item {border-bottom:1px solid #303550;padding:12px 0}
-"""
+from theme import COLORS, GAP, MARGIN, SMALL, STYLE
 
 
-def label(text, style="hint"):
-    widget = QLabel(text)
-    widget.setTextFormat(Qt.PlainText)
-    widget.setObjectName(style)
-    return widget
+class SelectableText(QTextEdit):
+    """Wrap comments and hashes visually, preserving their exact clipboard text."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self.fit)
+        self.setPlainText(text)
+
+    def fit(self, size):
+        self.setFixedHeight(int(size.height()) + 2)
 
 
-def card(layout, stretch=1):
-    frame = QFrame()
-    frame.setObjectName("card")
-    box = QVBoxLayout(frame)
-    box.setContentsMargins(22, 18, 22, 18)
-    box.setSpacing(10)
-    layout.addWidget(frame, stretch)
-    return box
+class FlowLabel(QLabel):
+    """Allow breaks inside long unspaced values without rounding amounts."""
+
+    def setText(self, text):
+        def break_token(match):
+            return "\u200b".join(match.group())
+
+        # Limit added break opportunities to long alphanumeric runs.
+        super().setText(re.sub(r"[0-9.]{12,}", break_token, text))
+
+
+def label(text="", style="hint", wrap=False):
+    item = FlowLabel() if wrap else QLabel()
+    item.setText(text)
+    item.setObjectName(style)
+    item.setTextFormat(Qt.PlainText)
+    if wrap:
+        item.setWordWrap(True)
+        item.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+    return item
+
+
+def line(vertical=False):
+    item = QFrame()
+    item.setObjectName("line")
+    if vertical:
+        item.setFixedWidth(1)
+    else:
+        item.setFixedHeight(1)
+    return item
+
+
+def tint(item, color):
+    item.setStyleSheet(f"color: {COLORS[color]}")
+
+
+def row(parent, spacing=SMALL):
+    layout = QHBoxLayout()
+    layout.setSpacing(spacing)
+    parent.addLayout(layout)
+    return layout
+
+
+def button(text, style="secondary"):
+    item = QPushButton(text)
+    item.setObjectName(style)
+    item.setCursor(Qt.PointingHandCursor)
+    item.setFocusPolicy(Qt.StrongFocus)
+    return item
+
+
+class AmountField(QLineEdit):
+    def __init__(self):
+        super().__init__("1")
+        self.setTextMargins(0, 0, 42, 0)
+        self.unit = label("ETH")
+        self.unit.setParent(self)
+        self.unit.setAttribute(Qt.WA_TransparentForMouseEvents)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.unit.setGeometry(self.width()-44, 0, 36, self.height())
+
+
+class History(QScrollArea):
+    def __init__(self):
+        super().__init__()
+        self.setWidgetResizable(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setMinimumHeight(155)
+        self.setAccessibleName("Останні донати")
+
+    def populate(self, rows):
+        content = QWidget()
+        box = QVBoxLayout(content)
+        box.setContentsMargins(0, 0, 6, 0)
+        box.setSpacing(0)
+        self.comments = []
+        if not rows:
+            empty = label("Тут з’явиться перший донат", "comment")
+            empty.setAlignment(Qt.AlignCenter)
+            box.addWidget(empty)
+        else:
+            self.columns(box, "Сума", "Відправник", "Час", True)
+            box.addSpacing(10)
+            for sender, value, timestamp, message in rows:
+                box.addWidget(line())
+                box.addSpacing(12)
+                time = datetime.fromtimestamp(timestamp).strftime("%d.%m  %H:%M")
+                self.columns(box, eth(value), sender, time)
+                box.addSpacing(5)
+                comment = SelectableText(message or "Без коментаря")
+                box.addWidget(comment)
+                self.comments.append(comment)
+                box.addSpacing(12)
+            box.addStretch()
+        self.setWidget(content)
+        self.update_height()
+
+    def update_height(self):
+        if self.widget():
+            layout = self.widget().layout()
+            self.widget().setMinimumHeight(max(0, layout.heightForWidth(self.viewport().width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.update_height()
+
+    @staticmethod
+    def columns(box, amount, sender, time, heading=False):
+        layout = row(box)
+        value = label(amount, "hint" if heading else "number", True)
+        address = label(sender if heading else sender[:7]+"…"+sender[-4:],
+                        "hint" if heading else "mono")
+        address.setToolTip(sender)
+        address.setMinimumWidth(100)
+        clock = label(time, "hint" if heading else "mono")
+        clock.setFixedWidth(92)
+        clock.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        layout.addWidget(value, 1)
+        layout.addWidget(address, 1)
+        layout.addWidget(clock)
 
 
 class Request(QThread):
@@ -68,152 +175,256 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("StreamTip • Донати стримеру")
+        self.setObjectName("window")
         self.setStyleSheet(STYLE)
-        self.resize(1020, 695)
+        self.setMinimumSize(420, 400)
         self.job = None
-        root = QVBoxLayout(self)
-        root.setContentsMargins(28, 22, 28, 18)
-        root.setSpacing(16)
-        top = QHBoxLayout()
-        root.addLayout(top)
-        top.addWidget(label("◈  StreamTip", "brand"))
+        self.online = self.has_fees = False
+        self.narrow = None
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self.scroll)
+        self.page = QWidget()
+        self.page.setObjectName("page")
+        root = QVBoxLayout(self.page)
+        root.setContentsMargins(MARGIN, GAP, MARGIN, GAP)
+        root.setSpacing(GAP)
+        top = row(root)
+        top.addWidget(label("StreamTip", "brand"))
         top.addStretch()
-        self.network = label("Підключення…")
+        self.dot = label("●")
+        self.network = label("Hardhat  /  31337")
+        top.addWidget(self.dot)
         top.addWidget(self.network)
-        self.refresh = QPushButton("Оновити")
-        self.refresh.clicked.connect(self.load)
+        top.addSpacing(SMALL)
+        self.refresh = button("Оновити")
+        self.refresh.clicked.connect(lambda: self.load())
         top.addWidget(self.refresh)
-        stats = QHBoxLayout()
-        stats.setSpacing(14)
-        root.addLayout(stats)
+        self.summary(root)
+        self.body = row(root, MARGIN)
+        root.setStretchFactor(self.body, 1)
+        self.form = QVBoxLayout()
+        self.form.setSpacing(10)
+        self.body.addLayout(self.form, 45)
+        self.build_form()
+        self.divider = line(True)
+        self.body.addWidget(self.divider)
+        history = QVBoxLayout()
+        history.setSpacing(12)
+        self.body.addLayout(history, 55)
+        self.build_history(history)
+        self.status = SelectableText("Завантаження…")
+        root.addWidget(self.status)
+        self.scroll.setWidget(self.page)
+        self.resize(1020, 612)
+        self.load()
+
+    def summary(self, root):
+        band = QFrame()
+        band.setObjectName("summary")
+        root.addWidget(band)
+        layout = QHBoxLayout(band)
+        layout.setContentsMargins(20, GAP, 20, GAP)
+        layout.setSpacing(20)
         self.metrics = []
+        self.summary_layout = layout
+        self.separators = []
         for title in ("Усього донатів", "Отримав стример", "Доступна комісія"):
-            box = card(stats)
+            if self.metrics:
+                divider = line(True)
+                self.separators.append(divider)
+                layout.addWidget(divider)
+            box = QVBoxLayout()
+            box.setSpacing(4)
+            layout.addLayout(box, 1)
             box.addWidget(label(title))
-            metric = label("…", "metric")
-            self.metrics.append(metric)
-            box.addWidget(metric)
-        body = QHBoxLayout()
-        body.setSpacing(14)
-        root.addLayout(body, 1)
-        form = card(body, 10)
+            number = row(box)
+            value = label("…", "value", True)
+            self.metrics.append(value)
+            number.addWidget(value)
+            value.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+            unit = label("ETH")
+            unit.setContentsMargins(0, 0, 0, 5)
+            number.addWidget(unit, 0, Qt.AlignBottom)
+            number.addStretch()
+
+    def build_form(self):
+        form = self.form
         form.addWidget(label("Підтримати стримера", "title"))
-        self.recipient = label("Адреса отримувача")
+        self.recipient = label("", "mono")
+        self.recipient.setTextInteractionFlags(Qt.TextSelectableByMouse)
         form.addWidget(self.recipient)
-        form.addWidget(label("Сума в ETH"))
-        self.amount = QLineEdit("1")
+        form.addSpacing(SMALL)
+        form.addWidget(label("Сума", "caption"))
+        self.amount = AmountField()
+        self.amount.setAccessibleName("Сума в ETH")
         form.addWidget(self.amount)
-        amounts = QHBoxLayout()
-        form.addLayout(amounts)
+        amounts = row(form)
+        self.presets = {}
         for value in ("0.01", "0.1", "0.5", "1"):
-            button = QPushButton(value)
-            button.clicked.connect(lambda _, v=value: self.amount.setText(v))
-            amounts.addWidget(button)
-        self.split = label("")
+            choice = button(value, "preset")
+            choice.setCheckable(True)
+            choice.clicked.connect(lambda _, v=value: self.choose(v))
+            amounts.addWidget(choice, 1)
+            self.presets[parse_amount(value)] = choice
+        self.split = label(wrap=True)
         self.amount.textChanged.connect(self.preview)
         self.preview()
         form.addWidget(self.split)
-        self.caption = label("Коментар")
-        form.addWidget(self.caption)
+        form.addSpacing(SMALL)
+        caption = row(form)
+        caption.addWidget(label("Публічний коментар", "caption"))
+        caption.addStretch()
+        self.counter = label("0 / 280 байтів")
+        caption.addWidget(self.counter)
         self.message = QLineEdit()
+        self.message.setAccessibleName("Публічний коментар")
         self.message.setPlaceholderText("Напишіть кілька слів підтримки")
-        self.message.textChanged.connect(self.counter)
-        self.counter("")
+        self.message.textChanged.connect(self.update_counter)
         form.addWidget(self.message)
-        form.addWidget(label("Приватний ключ  ·  лише тестовий Hardhat"))
+        form.addSpacing(SMALL)
+        key_title = row(form)
+        key_title.addWidget(label("Приватний ключ", "caption"))
+        key_title.addStretch()
+        key_title.addWidget(label("Лише тестовий Hardhat"))
         self.key = QLineEdit()
+        self.key.setAccessibleName("Приватний ключ тестового акаунта")
         self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("0x…")
         form.addWidget(self.key)
-        form.addStretch()
-        self.submit = QPushButton("Надіслати донат")
-        self.submit.setObjectName("primary")
+        form.addSpacing(SMALL)
+        self.submit = button("Надіслати донат", "primary")
         self.submit.clicked.connect(lambda: self.send(False))
         form.addWidget(self.submit)
-        history = card(body, 11)
-        self.heading = label("Останні донати", "title")
-        history.addWidget(self.heading)
-        self.items = QListWidget()
-        self.items.setWordWrap(True)
-        history.addWidget(self.items, 1)
-        history.addWidget(label("Комісія сервісу 5%  ·  зняття лише для власника #0"))
-        self.withdraw = QPushButton("Вивести комісію")
+        form.addStretch()
+
+    def build_history(self, history):
+        heading = row(history)
+        heading.addWidget(label("Останні донати", "title"))
+        heading.addStretch()
+        self.count = label()
+        heading.addWidget(self.count)
+        self.items = History()
+        history.addWidget(self.items, 100)
+        self.items.setMaximumHeight(308)
+        history.addWidget(line())
+        fees = row(history)
+        info = QVBoxLayout()
+        info.setSpacing(4)
+        fees.addLayout(info, 1)
+        info.addWidget(label("Комісія сервісу · 5%"))
+        info.addWidget(label("Лише для власника #0"))
+        self.withdraw = button("Вивести комісію")
         self.withdraw.clicked.connect(lambda: self.send(True))
-        history.addWidget(self.withdraw)
-        self.status = label("Завантаження…")
-        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.status.setWordWrap(True)
-        root.addWidget(self.status)
-        self.load()
+        fees.addWidget(self.withdraw)
+        history.addStretch(1)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        narrow = self.width() < 850
+        if narrow != self.narrow:
+            self.narrow = narrow
+            self.body.setDirection(QBoxLayout.TopToBottom if narrow else QBoxLayout.LeftToRight)
+            self.body.setStretch(0, 0 if narrow else 45)
+            self.divider.setVisible(not narrow)
+            self.items.setMinimumHeight(235 if narrow else 155)
+        compact = self.width() < 640
+        self.summary_layout.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        self.summary_layout.setSpacing(10 if compact else 20)
+        for divider in self.separators:
+            divider.setVisible(not compact)
+        self.page.setMinimumHeight(1110 if compact else 960 if narrow else 610)
+
+    def choose(self, value):
+        self.amount.setText(value)
+        self.preview()
 
     def preview(self):
         try:
             value = parse_amount(self.amount.text())
             fee = value * 5 // 100
-            text = f"Стримеру {eth(value-fee)}    •    Комісія {eth(fee)}"
+            text = f"Стримеру {eth(value-fee)}    ·    Комісія {eth(fee)}"
         except ValueError as error:
-            text = str(error)
-        self.split.setWordWrap(True)
+            value, text = None, str(error)
+        tint(self.split, "muted" if value else "error")
         self.split.setText(text)
+        for amount, choice in self.presets.items():
+            choice.setChecked(amount == value)
 
-    def counter(self, text):
-        self.caption.setText(f"Публічний коментар   ·   {len(text.encode())} / 280 байтів")
+    def update_counter(self, text):
+        size = len(text.encode())
+        self.counter.setText(f"{size} / 280 байтів")
+        tint(self.counter, "error" if size > 280 else "muted")
+
+    def busy(self, active):
+        for widget in (self.refresh, self.key, self.message, self.amount, *self.presets.values()):
+            widget.setEnabled(not active)
+        self.submit.setEnabled(self.online and not active)
+        self.withdraw.setEnabled(self.online and self.has_fees and not active)
 
     def start(self, operation, callback):
-        for widget in (self.refresh, self.submit, self.withdraw, self.key, self.message, self.amount):
-            widget.setEnabled(False)
+        self.busy(True)
         self.job = Request(operation)
         self.job.finished.connect(callback)
         self.job.start()
 
     def complete(self):
-        for widget in (self.refresh, self.submit, self.withdraw, self.key, self.message, self.amount):
-            widget.setEnabled(True)
         job, self.job = self.job, None
         job.deleteLater()
         return job
 
+    def notify(self, text, tone="muted"):
+        self.status.show()
+        self.status.setToolTip(text)
+        self.status.setPlainText(text)
+        tint(self.status, tone)
+
     def load(self, notice=""):
-        self.notice = notice if isinstance(notice, str) else ""
-        self.status.setText(self.notice or "Оновлення…")
+        self.notice = notice
+        tint(self.dot, "warning")
+        self.notify("Оновлення даних…", "warning")
         self.start(lambda: StreamTip().snapshot(), self.loaded)
 
     def loaded(self):
         job = self.complete()
-        self.network.setObjectName("hint" if job.error else "online")
-        self.network.setStyleSheet(STYLE)
-        self.network.setText("Немає зв’язку" if job.error else "●  Hardhat   /   31337")
+        self.online = not job.error
+        self.network.setText("Hardhat  /  31337" if self.online else "Немає зв’язку")
+        tint(self.dot, "success" if self.online else "error")
         if job.error:
-            self.status.setText(self.notice + "  " + job.error)
-            self.submit.setEnabled(False)
-            self.withdraw.setEnabled(False)
-            return
-        total, paid, fees, address, count, rows = job.result
-        for widget, value in zip(self.metrics, (total, paid, fees)):
-            widget.setText(eth(value))
-        self.recipient.setText(address)
-        self.recipient.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.heading.setText(f"Останні донати   ·   {count}")
-        self.items.clear()
-        if not rows:
-            self.items.addItem("Поки що донатів немає. Будьте першим!")
-        for sender, value, timestamp, message in rows:
-            time = datetime.fromtimestamp(timestamp).strftime("%d.%m  %H:%M")
-            self.items.addItem(f"{eth(value)}     {sender[:8]}…{sender[-4:]}     {time}\n{message or 'Без коментаря'}")
-        self.status.setText(self.notice or "Локальна мережа  •  Газ оплачується окремо. Ключ очищується після натискання.")
+            self.notify((self.notice + "  " + job.error).strip(), "error")
+        else:
+            total, paid, fees, address, count, rows = job.result
+            self.has_fees = fees > 0
+            for widget, value in zip(self.metrics, (total, paid, fees)):
+                number = eth(value).split()[0]
+                widget.setText(number)
+                widget.setStyleSheet(f"font-size: {30 if len(number)<9 else 16}px")
+            self.recipient.setText(address)
+            self.recipient.setToolTip(address)
+            self.count.setText(f"Усього: {count}")
+            self.items.populate(rows)
+            if self.notice:
+                self.notify(self.notice, "success" if self.notice.startswith("Підтверджено") else "warning")
+            else:
+                self.status.hide()
+        self.busy(False)
 
     def send(self, withdraw):
         key = self.key.text()
         self.key.clear()
         amount, message = self.amount.text(), self.message.text()
-        self.status.setText("Очікуємо підтвердження…")
+        self.notify("Очікуємо підтвердження…", "warning")
         self.withdrawing = withdraw
         self.start(lambda: StreamTip().send(key, amount, message, withdraw), self.sent)
 
     def sent(self):
         job = self.complete()
         if job.error:
-            self.status.setText(job.error)
+            self.notify(job.error, "error")
+            self.busy(False)
             return
         if not self.withdrawing and job.result.startswith("Підтверджено"):
             self.message.clear()
